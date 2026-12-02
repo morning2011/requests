@@ -40,6 +40,8 @@ from ._internal_utils import (  # noqa: F401
     _HEADER_VALIDATORS_BYTE,
     _HEADER_VALIDATORS_STR,
     HEADER_VALIDATORS,
+    sanitize_proxy_credentials,
+    sanitize_proxy_url,
     to_native_string,
 )
 from ._types import SupportsItems as _SupportsItems

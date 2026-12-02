@@ -33,6 +33,8 @@ from requests.utils import (
     parse_header_links,
     prepend_scheme_if_needed,
     requote_uri,
+    sanitize_proxy_credentials,
+    sanitize_proxy_url,
     select_proxy,
     set_environ,
     should_bypass_proxies,
@@ -739,6 +741,55 @@ def test_to_native_string(value, expected):
 )
 def test_urldefragauth(url, expected):
     assert urldefragauth(url) == expected
+
+
+@pytest.mark.parametrize(
+    "proxy, expected",
+    (
+        ("http://user:pass@example.com:3128", "http://example.com:3128"),
+        ("http://example.com:3128", "http://example.com:3128"),
+        ("socks5h://user:pass@example.com:1080", "socks5h://example.com:1080"),
+        ("http://user:p%40ss@example.com:3128", "http://example.com:3128"),
+        ("//user:pass@example.com:3128", "//example.com:3128"),
+    ),
+)
+def test_sanitize_proxy_url_strips_userinfo(proxy, expected):
+    assert sanitize_proxy_url(proxy) == expected
+
+
+def test_sanitize_proxy_credentials_scrubs_raw_and_encoded_urls():
+    proxy = "http://user:secretpass@example.com:3128"
+    message = (
+        "failed via http://user:secretpass@example.com:3128 and "
+        "http%3A%2F%2Fuser%3Asecretpass%40example.com%3A3128"
+    )
+
+    cleaned = sanitize_proxy_credentials(message, proxy)
+
+    assert "secretpass" not in cleaned
+    assert "user:secretpass" not in cleaned
+    assert "http://example.com:3128" in cleaned
+    assert "http%3A%2F%2Fexample.com%3A3128" in cleaned
+
+
+def test_sanitize_proxy_credentials_without_userinfo_is_identity():
+    proxy = "http://example.com:3128"
+    message = "failed via http://example.com:3128"
+
+    assert sanitize_proxy_credentials(message, proxy) == message
+    assert sanitize_proxy_credentials(message, None) == message
+    assert sanitize_proxy_credentials(123, proxy) == 123
+
+
+def test_sanitize_proxy_credentials_scrubs_exception_args():
+    proxy = "http://user:secretpass@example.com:3128"
+    error = RuntimeError("failed via http://user:secretpass@example.com:3128")
+
+    returned = sanitize_proxy_credentials(error, proxy)
+
+    assert returned is error
+    assert "secretpass" not in str(error)
+    assert "http://example.com:3128" in str(error)
 
 
 @pytest.mark.parametrize(

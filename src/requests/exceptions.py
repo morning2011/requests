@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from urllib3.exceptions import HTTPError as BaseHTTPError
 
+from ._internal_utils import sanitize_proxy_credentials, sanitize_proxy_url
 from .compat import JSONDecodeError as CompatJSONDecodeError
 
 if TYPE_CHECKING:
@@ -24,6 +25,8 @@ class RequestException(IOError):
 
     response: Response | None
     request: Request | PreparedRequest | None
+    stage: str | None
+    proxy: str | None
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """Initialize RequestException with `request` and `response` objects."""
@@ -32,6 +35,24 @@ class RequestException(IOError):
         self.request = kwargs.pop("request", None)
         if response is not None and not self.request and hasattr(response, "request"):
             self.request = response.request
+
+        # ``stage`` names the point in the request lifecycle at which the
+        # failure happened (e.g. ``"connect"``, ``"read"`` or ``"proxy"``).
+        # ``proxy`` is recorded without embedded credentials so that
+        # authenticated proxies can be diagnosed without leaking passwords
+        # through exception messages or logs.
+        self.stage = kwargs.pop("stage", None)
+        proxy = kwargs.pop("proxy", None)
+        self.proxy = sanitize_proxy_url(proxy) if proxy else None
+
+        # Defence in depth: lower-level exception text embedded in the
+        # arguments may still reference the fully qualified proxy URL, so
+        # scrub credentials from every string argument as well. Pass the
+        # original (still credential-bearing) proxy, not ``self.proxy`` which
+        # has already been sanitized.
+        if proxy:
+            args = tuple(sanitize_proxy_credentials(arg, proxy) for arg in args)
+
         super().__init__(*args, **kwargs)
 
 

@@ -1543,6 +1543,25 @@ class TestRequests:
         with pytest.raises(expected):
             next(r.iter_content(1024))
 
+    def test_iter_content_wrapped_exceptions_keep_context(self):
+        # Failures raised while streaming must still carry the originating
+        # request, a "read" stage marker and the low-level exception as cause.
+        prepared = requests.Request("GET", "http://example.com/stream").prepare()
+        original = urllib3.exceptions.ReadTimeoutError(None, "", "read timed out")
+
+        r = requests.Response()
+        r.request = prepared
+        r.raw = mock.Mock()
+        r.raw.stream.side_effect = original
+
+        with pytest.raises(ConnectionError) as caught:
+            next(r.iter_content(1024))
+
+        assert caught.value.request is prepared
+        assert caught.value.stage == "read"
+        assert caught.value.__cause__ is original
+        assert caught.value.args[0] is original
+
     def test_request_and_response_are_pickleable(self, httpbin):
         r = requests.get(httpbin("get"))
 

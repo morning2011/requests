@@ -4,7 +4,12 @@ Release History
 dev
 ---
 
-- \[Short description of non-trivial change.\]
+- Connection, timeout and proxy failures raised by the transport adapter now
+  carry the originating request (``exc.request.url``), a ``stage`` marker
+  (``"connect"``, ``"read"``, ``"proxy"`` ...) and a sanitized ``proxy``
+  URL, while preserving the underlying exception as the exception cause.
+  Proxy credentials embedded in proxy URLs or in low-level error text are
+  scrubbed so they are never exposed through exception messages or logs.
 
 
 2.34.2 (2026-05-14)

@@ -45,6 +45,7 @@ from .exceptions import (
     InvalidURL,
     ProxyError,
     ReadTimeout,
+    RequestException,
     RetryError,
     SSLError,
 )
@@ -80,6 +81,43 @@ DEFAULT_POOLBLOCK = False
 DEFAULT_POOLSIZE = 10
 DEFAULT_RETRIES = 0
 DEFAULT_POOL_TIMEOUT = None
+
+
+def _wrap_request_error(
+    error: Exception,
+    request: PreparedRequest,
+    stage: str,
+    proxy: str | None = None,
+    exc_type: type[RequestException] = ConnectionError,
+) -> RequestException:
+    """Build a Requests exception that keeps full failure context.
+
+    The returned exception:
+
+    * preserves the originating low-level exception inside its arguments
+      (the ``raise ... from error`` in :func:`_raise_request_error` keeps it
+      as the explicit exception cause as well);
+    * carries the :class:`PreparedRequest`, so the original request URL is
+      always reachable via ``exc.request.url``;
+    * records the request ``stage`` at which the failure happened
+      (``"connect"``, ``"read"``, ``"proxy"`` ...) and the sanitized proxy
+      URL, so diagnostics never expose embedded proxy credentials. Credential
+      scrubbing of the low-level error text is centralized in
+      :class:`~requests.exceptions.RequestException`.
+    """
+    return exc_type(error, request=request, stage=stage, proxy=proxy)
+
+
+def _raise_request_error(
+    error: Exception,
+    request: PreparedRequest,
+    stage: str,
+    proxy: str | None = None,
+    exc_type: type[RequestException] = ConnectionError,
+) -> typing.NoReturn:
+    raise _wrap_request_error(
+        error, request, stage, proxy=proxy, exc_type=exc_type
+    ) from error
 
 
 def _urllib3_request_context(
@@ -488,14 +526,17 @@ class HTTPAdapter(BaseAdapter):
                 cert,
             )
         except ValueError as e:
-            raise InvalidURL(e, request=request)
+            raise InvalidURL(e, request=request, stage="connection", proxy=proxy) from e
         if proxy:
             proxy = prepend_scheme_if_needed(proxy, "http")
             proxy_url = parse_url(proxy)
             if not proxy_url.host:
                 raise InvalidProxyURL(
                     "Please check proxy URL. It is malformed "
-                    "and could be missing the host."
+                    "and could be missing the host.",
+                    request=request,
+                    stage="proxy",
+                    proxy=proxy,
                 )
             proxy_manager = self.proxy_manager_for(proxy)
             conn = proxy_manager.connection_from_host(
@@ -540,7 +581,9 @@ class HTTPAdapter(BaseAdapter):
             if not proxy_url.host:
                 raise InvalidProxyURL(
                     "Please check proxy URL. It is malformed "
-                    "and could be missing the host."
+                    "and could be missing the host.",
+                    stage="proxy",
+                    proxy=proxy,
                 )
             proxy_manager = self.proxy_manager_for(proxy)
             conn = proxy_manager.connection_from_url(url)
@@ -658,12 +701,16 @@ class HTTPAdapter(BaseAdapter):
 
         assert _is_prepared(request)
 
+        proxy = select_proxy(request.url, proxies)
+        if proxy:
+            proxy = prepend_scheme_if_needed(proxy, "http")
+
         try:
             conn = self.get_connection_with_tls_context(
                 request, verify, proxies=proxies, cert=cert
             )
         except LocationValueError as e:
-            raise InvalidURL(e, request=request)
+            raise InvalidURL(e, request=request, stage="connection", proxy=proxy) from e
 
         self.cert_verify(conn, request.url, verify, cert)
         url = self.request_url(request, proxies)
@@ -708,40 +755,50 @@ class HTTPAdapter(BaseAdapter):
             )
 
         except (ProtocolError, OSError) as err:
-            raise ConnectionError(err, request=request)
+            _raise_request_error(err, request, "connection", proxy=proxy)
 
         except MaxRetryError as e:
             if isinstance(e.reason, ConnectTimeoutError):
                 # TODO: Remove this in 3.0.0: see #2811
                 if not isinstance(e.reason, NewConnectionError):
-                    raise ConnectTimeout(e, request=request)
+                    _raise_request_error(
+                        e, request, "connect", proxy=proxy, exc_type=ConnectTimeout
+                    )
 
             if isinstance(e.reason, ResponseError):
-                raise RetryError(e, request=request)
+                _raise_request_error(
+                    e, request, "retry", proxy=proxy, exc_type=RetryError
+                )
 
             if isinstance(e.reason, _ProxyError):
-                raise ProxyError(e, request=request)
+                _raise_request_error(
+                    e, request, "proxy", proxy=proxy, exc_type=ProxyError
+                )
 
             if isinstance(e.reason, _SSLError):
                 # This branch is for urllib3 v1.22 and later.
-                raise SSLError(e, request=request)
+                _raise_request_error(e, request, "tls", proxy=proxy, exc_type=SSLError)
 
-            raise ConnectionError(e, request=request)
+            _raise_request_error(e, request, "connection", proxy=proxy)
 
         except ClosedPoolError as e:
-            raise ConnectionError(e, request=request)
+            _raise_request_error(e, request, "connection", proxy=proxy)
 
         except _ProxyError as e:
-            raise ProxyError(e)
+            _raise_request_error(e, request, "proxy", proxy=proxy, exc_type=ProxyError)
 
         except (_SSLError, _HTTPError) as e:
             if isinstance(e, _SSLError):
                 # This branch is for urllib3 versions earlier than v1.22
-                raise SSLError(e, request=request)
+                _raise_request_error(e, request, "tls", proxy=proxy, exc_type=SSLError)
             elif isinstance(e, ReadTimeoutError):
-                raise ReadTimeout(e, request=request)
+                _raise_request_error(
+                    e, request, "read", proxy=proxy, exc_type=ReadTimeout
+                )
             elif isinstance(e, _InvalidHeader):
-                raise InvalidHeader(e, request=request)
+                raise InvalidHeader(
+                    e, request=request, stage="connection", proxy=proxy
+                ) from e
             else:
                 raise
 

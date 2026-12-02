@@ -938,13 +938,17 @@ class Response:
                 try:
                     yield from self.raw.stream(chunk_size, decode_content=True)
                 except ProtocolError as e:
-                    raise ChunkedEncodingError(e)
+                    raise ChunkedEncodingError(
+                        e, request=self.request, stage="read"
+                    ) from e
                 except DecodeError as e:
-                    raise ContentDecodingError(e)
+                    raise ContentDecodingError(
+                        e, request=self.request, stage="read"
+                    ) from e
                 except ReadTimeoutError as e:
-                    raise ConnectionError(e)
+                    raise ConnectionError(e, request=self.request, stage="read") from e
                 except SSLError as e:
-                    raise RequestsSSLError(e)
+                    raise RequestsSSLError(e, request=self.request, stage="read") from e
             else:
                 # Standard file-like object.
                 while True:
