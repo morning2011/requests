@@ -84,6 +84,57 @@ DEFAULT_CA_BUNDLE_PATH: str = certs.where()
 
 DEFAULT_PORTS: Final = {"http": 80, "https": 443}
 
+
+def normalize_port(scheme: str | None, port: int | None) -> int | None:
+    """Normalize a URL port to the default port of its scheme.
+
+    ``urlparse`` reports an explicit default port (``http://host:80``) as the
+    integer ``80`` while an omitted port is reported as ``None``. Treating
+    both as the scheme's default port lets default-port URL variants compare
+    equal when computing an origin.
+    """
+    if port is None:
+        return DEFAULT_PORTS.get((scheme or "").lower())
+    return port
+
+
+def url_origin(url: _t.UriType) -> tuple[str, str | None, int | None]:
+    """Return the normalized ``(scheme, hostname, port)`` origin of *url*.
+
+    The scheme and hostname are lower-cased and a missing port is replaced
+    with the scheme's default port (``80`` for ``http``, ``443`` for
+    ``https``). The returned tuple is the basis for the cross-origin
+    comparison used when deciding whether credentials may survive a redirect.
+    """
+    if isinstance(url, bytes):
+        url = url.decode("utf-8")
+
+    parsed = urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    hostname = parsed.hostname
+    if hostname is not None:
+        hostname = hostname.lower()
+
+    try:
+        port = parsed.port
+    except ValueError:
+        # A non-numeric or out-of-range port makes the URL unusable; keep the
+        # redirect policy from raising while comparing origins. The request
+        # preparation/connection layer still reports the invalid URL.
+        port = None
+
+    return scheme, hostname, normalize_port(scheme, port)
+
+
+def is_same_origin(old_url: _t.UriType, new_url: _t.UriType) -> bool:
+    """Return ``True`` when *old_url* and *new_url* have the same origin.
+
+    Origin means the scheme, host and normalized port together, per the
+    web origin concept used by redirect credential handling.
+    """
+    return url_origin(old_url) == url_origin(new_url)
+
+
 _KT = TypeVar("_KT")
 _VT = TypeVar("_VT")
 

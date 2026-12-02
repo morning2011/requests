@@ -143,6 +143,42 @@ authentication will additionally add hooks to provide further functionality.
 Further examples can be found under the `Requests organization`_ and in the
 ``auth.py`` file.
 
+
+Authentication and Redirects
+----------------------------
+
+When a :class:`Session <requests.Session>` follows a redirect, Requests
+compares the origin of the previous request with the origin of the redirect
+target. An origin is the scheme, host and port (default ports for ``http``
+and ``https`` are normalized). Whenever the redirect crosses an origin
+boundary -- a different host *or* a different scheme, including an
+``http`` -> ``https`` upgrade -- the ``Authorization`` header carried from
+the previous request is removed so that credentials are not forwarded to a
+different origin. Same-origin redirects, including relative ``Location``
+headers and default-port variants such as ``http://host:80`` vs
+``http://host``, keep the header.
+
+Credentials that are scoped to the destination itself are still applied:
+entries from ``.netrc`` (when ``trust_env`` is enabled) and userinfo embedded
+in the redirect target URL are used for the new origin.
+
+If you control both origins and intentionally want the credentials to be
+forwarded across a redirect, list the allowed destination hosts or origins
+on :attr:`Session.trusted_domains <requests.Session.trusted_domains>`::
+
+    >>> import requests
+    >>> session = requests.Session()
+    >>> # Bare host names, wildcard hosts and full origins are accepted.
+    >>> session.trusted_domains = ["api.example.com", "*.internal.example",
+    ...                            "https://cdn.example.com:8443"]
+    >>> session.get("https://app.example.com/start", auth=("user", "pass"))
+
+The allowlist only affects redirect forwarding; the default remains to strip
+``Authorization`` on every cross-origin redirect. Redirect loops still raise
+:class:`TooManyRedirects <requests.TooManyRedirects>` once
+:attr:`Session.max_redirects <requests.Session.max_redirects>` is exceeded.
+
+
 .. _OAuth: https://oauth.net/
 .. _requests_oauthlib: https://github.com/requests/requests-oauthlib
 .. _requests-oauthlib OAuth2 documentation: https://requests-oauthlib.readthedocs.io/en/latest/oauth2_workflow.html

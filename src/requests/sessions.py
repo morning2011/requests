@@ -51,11 +51,13 @@ from .utils import (  # noqa: F401
     get_auth_from_url,
     get_environ_proxies,
     get_netrc_auth,
+    is_same_origin,
     requote_uri,
     resolve_proxies,
     rewind_body,
     should_bypass_proxies,  # re-export for external consumers
     to_key_val_list,
+    url_origin,
 )
 
 if TYPE_CHECKING:
@@ -151,37 +153,74 @@ class SessionRedirectMixin:
             return to_native_string(location, "utf8")
         return None
 
+    def _is_trusted_auth_origin(
+        self, new_origin: tuple[str, str | None, int | None]
+    ) -> bool:
+        """Whether the redirect target is explicitly allowed to keep credentials.
+
+        The allowlist is configured through :attr:`Session.trusted_domains` and
+        accepts either bare host names (``example.com``), wildcard host names
+        (``*.example.com``) or full origin/URL strings
+        (``https://example.com:8443``).
+        """
+        trusted_domains = getattr(self, "trusted_domains", None)
+        if not trusted_domains:
+            return False
+
+        new_host = new_origin[1]
+
+        for allowed in trusted_domains:
+            if not isinstance(allowed, str):
+                continue
+            entry = allowed.strip()
+            if not entry:
+                continue
+
+            if "://" in entry:
+                # A full URL/origin entry is compared as a normalized origin.
+                if url_origin(entry) == new_origin:
+                    return True
+                continue
+
+            # A bare host (or ``*.domain`` wildcard) matches the destination
+            # host regardless of scheme and port.
+            host = entry.lower()
+            if host.startswith("*."):
+                domain_suffix = host[1:]  # ".example.com"
+                if new_host is not None and (
+                    new_host == host[2:] or new_host.endswith(domain_suffix)
+                ):
+                    return True
+            elif new_host == host:
+                return True
+
+        return False
+
     def should_strip_auth(self, old_url: str, new_url: str) -> bool:
-        """Decide whether Authorization header should be removed when redirecting"""
-        old_parsed = urlparse(old_url)
-        new_parsed = urlparse(new_url)
-        if old_parsed.hostname != new_parsed.hostname:
-            return True
-        # Special case: allow http -> https redirect when using the standard
-        # ports. This isn't specified by RFC 7235, but is kept to avoid
-        # breaking backwards compatibility with older versions of requests
-        # that allowed any redirects on the same host.
-        if (
-            old_parsed.scheme == "http"
-            and old_parsed.port in (80, None)
-            and new_parsed.scheme == "https"
-            and new_parsed.port in (443, None)
-        ):
+        """Decide whether Authorization header should be removed when redirecting
+
+        Redirects are compared by origin (scheme, host and port, with default
+        ports normalized). The Authorization header is stripped on every
+        cross-origin redirect, including a change of scheme (for example
+        ``http`` -> ``https``) or host, so sensitive credentials cannot be
+        forwarded to a different origin.
+
+        Destinations explicitly listed in :attr:`Session.trusted_domains` are
+        treated as allowed and keep the carried Authorization header.
+        Credentials that are scoped to the destination itself (such as
+        ``.netrc`` entries or userinfo embedded in the target URL) are
+        re-applied by :meth:`rebuild_auth`.
+
+        Same-origin redirects -- including relative ``Location`` headers and
+        default-port variants -- keep the header and retain the historical
+        behavior.
+        """
+        new_origin = url_origin(new_url)
+
+        if self._is_trusted_auth_origin(new_origin):
             return False
 
-        # Handle default port usage corresponding to scheme.
-        changed_port = old_parsed.port != new_parsed.port
-        changed_scheme = old_parsed.scheme != new_parsed.scheme
-        default_port = (DEFAULT_PORTS.get(old_parsed.scheme, None), None)
-        if (
-            not changed_scheme
-            and old_parsed.port in default_port
-            and new_parsed.port in default_port
-        ):
-            return False
-
-        # Standard case: root URI must match
-        return changed_port or changed_scheme
+        return not is_same_origin(old_url, new_url)
 
     def resolve_redirects(
         self,
@@ -322,11 +361,22 @@ class SessionRedirectMixin:
         url = prepared_request.url
 
         if "Authorization" in headers and self.should_strip_auth(original_url, url):
-            # If we get redirected to a new host, we should strip out any
-            # authentication headers.
+            # Cross-origin redirect: remove the Authorization header carried
+            # over from the previous hop before destination-scoped
+            # credentials are considered. Origins allow-listed via
+            # ``trusted_domains`` keep the header (should_strip_auth is False).
             del headers["Authorization"]
 
-        # .netrc might have more auth for us on our new host.
+        # Credentials embedded in the redirect target URL (userinfo) are
+        # scoped to the new origin and are allowed authentication information
+        # for it. ``prepare_auth(None)`` is a no-op when the URL carries no
+        # userinfo and no Authorization header remains to rebuild.
+        if "Authorization" not in headers:
+            prepared_request.prepare_auth(None)
+
+        # .netrc might have more auth for us on our new host. This is the
+        # destination-scoped credential source and takes precedence over the
+        # userinfo embedded in the redirect URL.
         new_auth = get_netrc_auth(url) if self.trust_env else None
         if new_auth is not None:
             prepared_request.prepare_auth(new_auth)
@@ -423,6 +473,7 @@ class Session(SessionRedirectMixin):
     trust_env: bool
     cookies: RequestsCookieJar
     adapters: MutableMapping[str, BaseAdapter]
+    trusted_domains: list[str]
 
     __attrs__: list[str] = [
         "headers",
@@ -437,6 +488,7 @@ class Session(SessionRedirectMixin):
         "stream",
         "trust_env",
         "max_redirects",
+        "trusted_domains",
     ]
 
     def __init__(self) -> None:
@@ -490,6 +542,13 @@ class Session(SessionRedirectMixin):
         #: Trust environment settings for proxy configuration, default
         #: authentication and similar.
         self.trust_env = True
+
+        #: Host names, wildcard host names (``*.example.com``) or full origins
+        #: (``https://example.com:8443``) that are allowed to receive the
+        #: Authorization header when a redirect crosses an origin boundary.
+        #: By default the list is empty, so Authorization is stripped on any
+        #: cross-host or cross-scheme redirect.
+        self.trusted_domains: list[str] = []
 
         #: A CookieJar containing all currently outstanding cookies set on this
         #: session. By default it is a

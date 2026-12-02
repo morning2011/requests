@@ -4,6 +4,15 @@ Release History
 dev
 ---
 
+- Redirects are now compared by normalized origin (scheme, host and port).
+  The ``Authorization`` header is stripped on every cross-origin redirect,
+  including same-host ``http`` -> ``https`` scheme changes; the previous
+  default-port upgrade exception is removed. Same-origin redirects (relative
+  ``Location`` headers and default-port variants) retain the header, redirect
+  loops still raise ``TooManyRedirects``, and destination-scoped credentials
+  (``.netrc`` and URL userinfo) are re-applied. New
+  ``Session.trusted_domains`` allowlists destination hosts/wildcards/origins
+  that may keep the forwarded ``Authorization`` header.
 - \[Short description of non-trivial change.\]
 
 

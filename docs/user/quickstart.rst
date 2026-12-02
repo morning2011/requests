@@ -223,7 +223,7 @@ Note: Custom headers are given less precedence than more specific sources of inf
   parameter. Requests will search for the netrc file at `~/.netrc`, `~/_netrc`,
   or at the path specified by the `NETRC` environment variable.
   Check details in :ref:`netrc authentication <authentication>`.
-* Authorization headers will be removed if you get redirected off-host.
+* Authorization headers will be removed if you get redirected to a different origin (a change of host, scheme or port). Destinations you explicitly trust via :attr:`Session.trusted_domains` keep the header, and credentials configured for the destination itself (for example in ``.netrc``) are re-applied.
 * Proxy-Authorization headers will be overridden by proxy credentials provided in the URL.
 * Content-Length headers will be overridden when we can determine the length of the content.
 
