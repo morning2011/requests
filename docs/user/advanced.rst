@@ -1053,6 +1053,49 @@ backoff, within a Requests :class:`Session <requests.Session>` using the
 .. _`urllib3`: https://github.com/urllib3/urllib3
 .. _`urllib3.util.Retry`: https://urllib3.readthedocs.io/en/stable/reference/urllib3.util.html#urllib3.util.Retry
 
+Deterministic ``Retry-After`` and backoff
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In addition to accepting a ``urllib3.util.Retry`` instance,
+:class:`~requests.adapters.HTTPAdapter` routes its retry timing through
+:mod:`requests.retry`, which provides predictable parsing and backoff
+helpers:
+
+- :func:`requests.parse_retry_after` parses both forms of the
+  ``Retry-After`` header (RFC 9110): delta-seconds (``"120"``) and an
+  HTTP-date (``"Wed, 02 Dec 2026 19:30:00 GMT"``). A fixed ``now`` value
+  can be supplied for deterministic date arithmetic; past dates and
+  negative delays are clamped to ``0`` and malformed values raise
+  :class:`requests.exceptions.InvalidHeader`.
+- :func:`requests.backoff_delay` implements the exponential schedule
+  ``factor * 2 ** (attempt - 1)`` (with the first failure waiting zero
+  seconds), clamped to ``max_delay`` and with jitter disabled by default.
+- :func:`requests.should_retry` / :func:`requests.is_idempotent_method`
+  encode the combination of a status-code whitelist
+  (``status_forcelist``) and the idempotent-method allowlist
+  (``GET``, ``HEAD``, ``PUT``, ``DELETE``, ``OPTIONS``, ``TRACE``).
+
+The :class:`requests.RetryPolicy` bundles these settings and produces the
+urllib3-compatible engine passed to the adapter::
+
+    from requests import Session, RetryPolicy
+    from requests.adapters import HTTPAdapter
+
+    policy = RetryPolicy(
+        total=3,                      # maximum number of retries
+        status_forcelist=[429, 500, 502, 503, 504],
+        backoff_factor=0.1,           # deterministic exponential backoff
+    )
+    session = Session()
+    session.mount("http://", HTTPAdapter(max_retries=policy.to_retry()))
+
+A plain ``urllib3.util.Retry`` passed to ``HTTPAdapter`` is automatically
+upgraded to the requests-owned :class:`requests.RequestsRetry` subclass, so
+the same parsing and backoff rules apply to the existing entry point;
+third-party ``Retry`` subclasses are left untouched. The policy also accepts
+injectable ``clock`` and ``sleeper`` callables, which makes the exact wait
+durations and attempt counts assertable in tests without real sleeping.
+
 .. _blocking-or-nonblocking:
 
 Blocking Or Non-Blocking?

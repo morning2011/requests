@@ -66,6 +66,22 @@ from .exceptions import (
     InvalidURL,
     UnrewindableBodyError,
 )
+
+# Retry/Retry-After helpers are implemented in :mod:`requests.retry` and
+# re-exported here so ``requests.utils.parse_retry_after`` (and friends)
+# remain available as a stable entry point.
+from .retry import (  # noqa: F401
+    DEFAULT_STATUS_FORCELIST,
+    IDEMPOTENT_METHODS,
+    RETRY_AFTER_STATUS_CODES,
+    RequestsRetry,
+    RetryPolicy,
+    backoff_delay,
+    get_retry_after,
+    is_idempotent_method,
+    parse_retry_after,
+    should_retry,
+)
 from .structures import CaseInsensitiveDict
 
 if TYPE_CHECKING:

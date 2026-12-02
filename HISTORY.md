@@ -4,7 +4,16 @@ Release History
 dev
 ---
 
-- \[Short description of non-trivial change.\]
+- Added ``requests.retry`` with deterministic ``Retry-After`` parsing
+  (delta-seconds and HTTP-date with injectable clock), deterministic
+  exponential backoff, an idempotent-method/status-whitelist decision
+  helper, and a ``RetryPolicy``/``RequestsRetry`` engine.
+  ``HTTPAdapter`` now routes its retry timing through this module while
+  preserving the existing ``max_retries`` contract (integer or urllib3
+  ``Retry``); plain urllib3 ``Retry`` instances are upgraded and
+  third-party subclasses pass through unchanged. The local test server
+  gained a stateful ``RetryAfterHandler`` and HTTP request reader for
+  retry/Retry-After integration tests.
 
 
 2.34.2 (2026-05-14)

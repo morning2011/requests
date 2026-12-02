@@ -182,34 +182,58 @@ from .exceptions import (
     URLRequired,
 )
 from .models import PreparedRequest, Request, Response
+from .retry import (
+    DEFAULT_STATUS_FORCELIST,
+    IDEMPOTENT_METHODS,
+    RETRY_AFTER_STATUS_CODES,
+    RequestsRetry,
+    RetryPolicy,
+    backoff_delay,
+    build_retry,
+    get_retry_after,
+    is_idempotent_method,
+    parse_retry_after,
+    should_retry,
+)
 from .sessions import Session, session
 from .status_codes import codes
 
 __all__ = (
     "ConnectionError",
     "ConnectTimeout",
+    "DEFAULT_STATUS_FORCELIST",
     "HTTPError",
+    "IDEMPOTENT_METHODS",
     "JSONDecodeError",
     "PreparedRequest",
     "ReadTimeout",
+    "RETRY_AFTER_STATUS_CODES",
     "Request",
     "RequestException",
+    "RequestsRetry",
     "Response",
+    "RetryPolicy",
     "Session",
     "Timeout",
     "TooManyRedirects",
     "URLRequired",
+    "backoff_delay",
+    "build_retry",
     "codes",
     "delete",
     "get",
+    "get_retry_after",
     "head",
+    "is_idempotent_method",
     "options",
     "packages",
+    "parse_retry_after",
     "patch",
     "post",
     "put",
     "request",
     "session",
+    "should_retry",
     "utils",
 )
 

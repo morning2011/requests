@@ -49,6 +49,7 @@ from .exceptions import (
     SSLError,
 )
 from .models import Response
+from .retry import RequestsRetry, coerce_retry
 from .structures import CaseInsensitiveDict
 from .utils import (
     DEFAULT_CA_BUNDLE_PATH,
@@ -206,9 +207,15 @@ class HTTPAdapter(BaseAdapter):
         pool_block: bool = DEFAULT_POOLBLOCK,
     ) -> None:
         if max_retries == DEFAULT_RETRIES:
-            self.max_retries = Retry(0, read=False)
+            # The historical default disables both status retries and read
+            # retries; use the requests-owned Retry subclass so the
+            # deterministic Retry-After/backoff helpers back the chain.
+            self.max_retries = RequestsRetry(0, read=False)
         else:
-            self.max_retries = Retry.from_int(max_retries)
+            # An integer is converted with urllib3 semantics; a plain
+            # urllib3 Retry is upgraded to RequestsRetry (configuration
+            # preserved), while third-party Retry subclasses pass through.
+            self.max_retries = coerce_retry(max_retries)
         self.config = {}
         self.proxy_manager = {}
 
