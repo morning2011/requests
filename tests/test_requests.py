@@ -29,7 +29,13 @@ from requests.compat import (
     is_urllib3_1,
     urlparse,
 )
-from requests.cookies import cookiejar_from_dict, morsel_to_cookie
+from requests.cookies import (
+    cookiejar_from_dict,
+    create_cookie,
+    get_cookie_header,
+    merge_cookies,
+    morsel_to_cookie,
+)
 from requests.exceptions import (
     ChunkedEncodingError,
     ConnectionError,
@@ -402,6 +408,43 @@ class TestRequests:
             params={"Set-Cookie": "foo=deleted; expires=Thu, 01-Jan-1970 00:00:01 GMT"},
         )
         assert "foo" not in s.cookies
+
+    def test_redirect_response_cookie_overrides_session_cookie(self, httpbin):
+        """A cookie set by a redirect response must take precedence over a
+        stale session cookie sharing the same (domain, path, name) identity,
+        so the superseded value cannot leak into the redirect target."""
+        s = requests.Session()
+        host = urlparse(httpbin("")).hostname
+        s.cookies.set("foo", "stale", domain=host, path="/")
+
+        prep_req = s.prepare_request(requests.Request("GET", httpbin("get")))
+        resp = s.send(prep_req, allow_redirects=False)
+        # Simulate a redirect whose response rotates the cookie.
+        resp.status_code = 302
+        resp.headers["location"] = httpbin("cookies")
+        resp.raw._original_response.msg["Set-Cookie"] = "foo=fresh; Path=/"
+
+        r = next(s.resolve_redirects(resp, prep_req))
+        assert r.json()["cookies"]["foo"] == "fresh"
+
+    def test_redirect_response_expire_removes_session_cookie(self, httpbin):
+        """A cookie deleted (expired) by a redirect response must not be
+        resurrected from the session jar onto the redirect target."""
+        s = requests.Session()
+        host = urlparse(httpbin("")).hostname
+        s.cookies.set("foo", "stale", domain=host, path="/")
+
+        prep_req = s.prepare_request(requests.Request("GET", httpbin("get")))
+        resp = s.send(prep_req, allow_redirects=False)
+        # Simulate a redirect whose response deletes the cookie.
+        resp.status_code = 302
+        resp.headers["location"] = httpbin("cookies")
+        resp.raw._original_response.msg["Set-Cookie"] = (
+            "foo=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
+        )
+
+        r = next(s.resolve_redirects(resp, prep_req))
+        assert "foo" not in r.json()["cookies"]
 
     def test_cookie_quote_wrapped(self, httpbin):
         s = requests.session()
@@ -1312,6 +1355,67 @@ class TestRequests:
         assert cookie.secure == secure
         assert cookie.domain == domain
         assert cookie._rest["HttpOnly"] == rest["HttpOnly"]
+
+    def test_merge_cookies_same_name_respects_scope(self):
+        """Same-name cookies with different (domain, path) identities must
+        coexist on merge, and a narrow-path cookie must not leak into
+        wide-path requests."""
+        jar = requests.cookies.RequestsCookieJar()
+        jar.set_cookie(
+            create_cookie("sid", "narrow", domain="example.com", path="/admin")
+        )
+        merge_cookies(jar, {"sid": "wide"})
+
+        wide = PreparedRequest()
+        wide.prepare(method="GET", url="http://example.com/")
+        assert get_cookie_header(jar, wide) == "sid=wide"
+
+        narrow = PreparedRequest()
+        narrow.prepare(method="GET", url="http://example.com/admin/panel")
+        assert get_cookie_header(jar, narrow) == "sid=narrow; sid=wide"
+
+    def test_merge_cookies_narrow_scope_not_widened(self):
+        """Merging a jar holding a narrow-path cookie into another jar must
+        preserve its scope: it stays invisible to wider-path requests."""
+        source = requests.cookies.RequestsCookieJar()
+        source.set_cookie(
+            create_cookie("sid", "narrow", domain="example.com", path="/admin")
+        )
+        jar = merge_cookies(requests.cookies.RequestsCookieJar(), source)
+
+        wide = PreparedRequest()
+        wide.prepare(method="GET", url="http://example.com/")
+        assert get_cookie_header(jar, wide) is None
+
+        narrow = PreparedRequest()
+        narrow.prepare(method="GET", url="http://example.com/admin/panel")
+        assert get_cookie_header(jar, narrow) == "sid=narrow"
+
+    def test_cookiejar_from_dict_no_overwrite_matches_identity(self):
+        """overwrite=False must only defer to a cookie with the same
+        (domain, path, name) identity, not merely the same name."""
+        jar = cookiejar_from_dict({"foo": "one"})
+        cookiejar_from_dict({"foo": "two"}, jar, overwrite=False)
+        assert jar.get("foo") == "one"
+        cookiejar_from_dict({"foo": "three"}, jar, overwrite=True)
+        assert jar.get("foo") == "three"
+
+    def test_merged_secure_cookie_not_sent_over_http(self):
+        """A secure cookie must keep its secure attribute through a merge
+        and never be sent over an insecure scheme."""
+        jar = requests.cookies.RequestsCookieJar()
+        jar.set_cookie(
+            create_cookie("sec", "s", domain="example.com", path="/", secure=True)
+        )
+        merged = merge_cookies(requests.cookies.RequestsCookieJar(), jar)
+
+        http_req = PreparedRequest()
+        http_req.prepare(method="GET", url="http://example.com/")
+        assert get_cookie_header(merged, http_req) is None
+
+        https_req = PreparedRequest()
+        https_req.prepare(method="GET", url="https://example.com/")
+        assert get_cookie_header(merged, https_req) == "sec=s"
 
     def test_cookie_as_dict_keeps_len(self):
         key = "some_cookie"

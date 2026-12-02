@@ -129,7 +129,7 @@ class MockResponse:
         return self._headers
 
     def getheaders(self, name: str) -> Any:
-        self._headers.getheaders(name)
+        return self._headers.getheaders(name)
 
 
 def extract_cookies_to_jar(
@@ -491,6 +491,25 @@ def _copy_cookie_jar(jar: CookieJar | None) -> CookieJar | None:  # type: ignore
     return new_jar
 
 
+def _has_cookie_with_identity(cookiejar: CookieJar, cookie: Cookie) -> bool:
+    """Return True if the jar already stores a cookie with the same
+    (domain, path, name) identity that ``cookie`` would occupy.
+
+    Cookie identity follows RFC 6265, section 5.3: the storage key is the
+    (domain, path, name) triple. Same-name cookies scoped to a narrower
+    domain or path are distinct cookies, so they must neither block nor be
+    replaced by a wider-scoped namesake during a merge.
+    """
+    for existing in cookiejar:
+        if (
+            existing.name == cookie.name
+            and existing.domain == cookie.domain
+            and existing.path == cookie.path
+        ):
+            return True
+    return False
+
+
 def create_cookie(name: str, value: str, **kwargs: Any) -> Cookie:
     """Make a cookie from underspecified parameters.
 
@@ -586,17 +605,22 @@ def cookiejar_from_dict(
     :param cookie_dict: Dict of key/values to insert into CookieJar.
     :param cookiejar: (optional) A cookiejar to add the cookies to.
     :param overwrite: (optional) If False, will not replace cookies
-        already in the jar with new ones.
+        already in the jar with new ones. Cookies are matched by their
+        (domain, path, name) identity, so a same-name cookie scoped to a
+        narrower domain or path does not count as a match.
     :rtype: CookieJar
     """
     if cookiejar is None:
         cookiejar = RequestsCookieJar()
 
     if cookie_dict is not None:
-        names_from_jar = [cookie.name for cookie in cookiejar]
         for name in cookie_dict:
-            if overwrite or (name not in names_from_jar):
-                cookiejar.set_cookie(create_cookie(name, cookie_dict[name]))
+            new_cookie = create_cookie(name, cookie_dict[name])
+            # Only a cookie with the same (domain, path, name) identity
+            # counts as "already in the jar"; a same-name cookie scoped to
+            # a narrower domain or path must not shadow this one.
+            if overwrite or not _has_cookie_with_identity(cookiejar, new_cookie):
+                cookiejar.set_cookie(new_cookie)
 
     return cookiejar
 
@@ -605,6 +629,13 @@ def merge_cookies(
     cookiejar: CookieJar, cookies: dict[str, str] | CookieJar | None
 ) -> CookieJar:
     """Add cookies to cookiejar and returns a merged CookieJar.
+
+    Cookies are stored and replaced by their (domain, path, name) identity,
+    so merging never widens a cookie's scope: a cookie scoped to a narrow
+    domain or path stays scoped to it and cannot leak into requests for
+    broader paths or other domains. When ``cookies`` is a dict, its entries
+    are added as fresh cookies and only skipped (when they would not
+    overwrite) if the jar already holds a cookie with the same identity.
 
     :param cookiejar: CookieJar object to add the cookies to.
     :param cookies: Dictionary or CookieJar object to be added.

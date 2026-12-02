@@ -260,12 +260,18 @@ class SessionRedirectMixin:
             headers = prepared_request.headers
             headers.pop("Cookie", None)
 
-            # Extract any cookies sent on the response to the cookiejar
-            # in the new request. Because we've mutated our copied prepared
-            # request, use the old one that we haven't yet touched.
+            # Merge the session cookies into the new request's cookiejar
+            # first, and only then extract any cookies sent on the response.
+            # The response is the freshest authority: its cookies (including
+            # deletions via Expires and Secure/Domain/Path-scoped
+            # replacements) must take precedence over stale session cookies
+            # sharing the same (domain, path, name) identity, so that a
+            # superseded or narrowly-scoped cookie cannot leak into the
+            # redirect target's request. Because we've mutated our copied
+            # prepared request, use the old one that we haven't yet touched.
             cookie_jar = cast("CookieJar", prepared_request._cookies)
-            extract_cookies_to_jar(cookie_jar, req, resp.raw)
             merge_cookies(cookie_jar, self.cookies)
+            extract_cookies_to_jar(cookie_jar, req, resp.raw)
             prepared_request.prepare_cookies(cookie_jar)
 
             # Rebuild auth and proxy information.
