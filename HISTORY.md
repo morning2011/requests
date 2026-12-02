@@ -4,7 +4,21 @@ Release History
 dev
 ---
 
-- \[Short description of non-trivial change.\]
+- Clarified and hardened environment proxy / `NO_PROXY` matching in a new
+  `requests.proxy` core shared by `requests.utils` and `requests.sessions`.
+  `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` and `NO_PROXY` now have explicit,
+  documented precedence (lowercase variable names first, scheme-specific
+  proxies over `all_proxy`, `NO_PROXY` bypass first). `NO_PROXY` entries are
+  matched case-insensitively with label boundaries, `host:port` entries
+  (including default ports 80/443 and IPv4/IPv6 literals), IPv4/IPv6 CIDR
+  ranges and wildcard domains (`*.example.com`, `*`, glob fragments).
+  `resolve_proxies` now strips carried proxy keys when a redirect or session
+  URL matches `NO_PROXY`, keeping the initial-request, direct-send and
+  redirect call chains consistent; malformed entries/URLs fail safe instead
+  of raising. The previous public APIs (`should_bypass_proxies`,
+  `get_environ_proxies`, `resolve_proxies`, `Session.merge_environment_settings`
+  and `Session.rebuild_proxies`) remain compatible and the platform
+  `proxy_bypass` fallback (including the Windows registry path) is retained.
 
 
 2.34.2 (2026-05-14)

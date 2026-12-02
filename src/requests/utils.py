@@ -66,6 +66,15 @@ from .exceptions import (
     InvalidURL,
     UnrewindableBodyError,
 )
+from .proxy import (  # noqa: F401  # re-exported public proxy entry points
+    DEFAULT_PORTS,
+    NoProxyRule,
+    no_proxy_matches,
+    parse_no_proxy,
+    parse_target,
+    read_proxy_environment,
+    select_environment_proxy,
+)
 from .structures import CaseInsensitiveDict
 
 if TYPE_CHECKING:
@@ -82,8 +91,8 @@ NETRC_FILES: Final = (".netrc", "_netrc")
 DEFAULT_CA_BUNDLE_PATH: str = certs.where()
 
 
-DEFAULT_PORTS: Final = {"http": 80, "https": 443}
-
+# DEFAULT_PORTS is defined in requests.proxy (the shared proxy matching
+# core) and re-exported here for backwards compatibility.
 _KT = TypeVar("_KT")
 _VT = TypeVar("_VT")
 
@@ -811,6 +820,16 @@ def should_bypass_proxies(url: str, no_proxy: str | None) -> bool:
     """
     Returns whether we should bypass proxies or not.
 
+    The matching rules are implemented in :mod:`requests.proxy` and are
+    explicit about case sensitivity, ``host:port`` entries (including
+    default ports), IPv4/IPv6 literals and CIDR ranges, and wildcard
+    domains.  Lowercase ``no_proxy`` takes precedence over ``NO_PROXY``
+    (an empty lowercase value falls back to the uppercase variant).
+
+    The platform ``proxy_bypass`` matcher (CPython's environment matcher
+    or the Windows registry helper) is still consulted afterwards as a
+    compatibility fallback.
+
     :rtype: bool
     """
 
@@ -824,40 +843,29 @@ def should_bypass_proxies(url: str, no_proxy: str | None) -> bool:
     no_proxy_arg = no_proxy
     if no_proxy is None:
         no_proxy = get_proxy("no_proxy")
-    parsed = urlparse(url)
-    hostname = parsed.hostname
+
+    # Use the shared safe parser: ``urlparse(...).hostname`` can raise on
+    # malformed bracketed IP literals, while parse_target degrades to a
+    # textual extraction instead of escaping the matching boundary.
+    hostname = parse_target(url).host
 
     if hostname is None:
         # URLs don't always have hostnames, e.g. file:/// urls.
         return True
 
-    if no_proxy:
-        # We need to check whether we match here. We need to see if we match
-        # the end of the hostname, both with and without the port.
-        no_proxy_hosts = (host for host in no_proxy.replace(" ", "").split(",") if host)
+    # Explicit, portable matching covering case, ports, IPv6/CIDR and
+    # wildcard domains.  A malformed rule or URL must never break the
+    # request path; fall through to the platform matcher on unexpected
+    # errors at this boundary.
+    try:
+        if no_proxy_matches(url, no_proxy):
+            return True
+    except (TypeError, ValueError, OSError):
+        pass
 
-        if is_ipv4_address(hostname):
-            for proxy_ip in no_proxy_hosts:
-                if is_valid_cidr(proxy_ip):
-                    if address_in_network(hostname, proxy_ip):
-                        return True
-                elif hostname == proxy_ip:
-                    # If no_proxy ip was defined in plain IP notation instead of cidr notation &
-                    # matches the IP of the index
-                    return True
-        else:
-            host_with_port = hostname
-            if parsed.port:
-                host_with_port += f":{parsed.port}"
-
-            for host in no_proxy_hosts:
-                host = host.lstrip(".")
-                if hostname == host or host_with_port == host:
-                    return True
-                host = "." + host
-                if hostname.endswith(host) or host_with_port.endswith(host):
-                    return True
-
+    # The platform matcher is invoked with the caller's explicit override
+    # when one was supplied (the context manager restores the environment
+    # afterwards); otherwise it reads the process environment itself.
     with set_environ("no_proxy", no_proxy_arg):
         try:
             bypass = proxy_bypass(hostname)
@@ -926,10 +934,20 @@ def resolve_proxies(
     proxies = proxies if proxies is not None else {}
     url = cast(str, request.url)
     scheme = urlparse(url).scheme
-    no_proxy = proxies.get("no_proxy")
+    # Accept both the Requests-style "no_proxy" key and the legacy
+    # urllib-style "no" key when proxy maps are built manually.
+    no_proxy = proxies.get("no_proxy") or proxies.get("no")
     new_proxies = proxies.copy()
 
-    if trust_env and not should_bypass_proxies(url, no_proxy=no_proxy):
+    if trust_env and should_bypass_proxies(url, no_proxy=no_proxy):
+        # NO_PROXY wins over every proxy entry carried into the resolution
+        # (including scheme keys re-added by a previous redirect hop).
+        # Return an empty routing map so the adapter dials the target
+        # directly; Session.rebuild_proxies also uses this to drop stale
+        # proxy authorization headers.
+        return {}
+
+    if trust_env:
         environ_proxies = get_environ_proxies(url, no_proxy=no_proxy)
 
         proxy = environ_proxies.get(scheme, environ_proxies.get("all"))

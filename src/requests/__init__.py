@@ -182,6 +182,12 @@ from .exceptions import (
     URLRequired,
 )
 from .models import PreparedRequest, Request, Response
+from .proxy import (
+    no_proxy_matches,
+    parse_no_proxy,
+    read_proxy_environment,
+    select_environment_proxy,
+)
 from .sessions import Session, session
 from .status_codes import codes
 
@@ -203,12 +209,16 @@ __all__ = (
     "delete",
     "get",
     "head",
+    "no_proxy_matches",
     "options",
     "packages",
+    "parse_no_proxy",
     "patch",
     "post",
     "put",
+    "read_proxy_environment",
     "request",
+    "select_environment_proxy",
     "session",
     "utils",
 )

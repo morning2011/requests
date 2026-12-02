@@ -51,6 +51,8 @@ from .utils import (  # noqa: F401
     get_auth_from_url,
     get_environ_proxies,
     get_netrc_auth,
+    no_proxy_matches,  # re-export for external consumers
+    parse_no_proxy,  # re-export for external consumers
     requote_uri,
     resolve_proxies,
     rewind_body,
@@ -843,8 +845,18 @@ class Session(SessionRedirectMixin):
         """
         # Gather clues from the surrounding environment.
         if self.trust_env:
+            # Resolve the NO_PROXY override from the per-request proxy
+            # mapping first and then the session mapping, accepting both
+            # the Requests-style "no_proxy" key and the legacy urllib
+            # "no" key.  This makes the initial request path apply the same
+            # matching rules as Session.rebuild_proxies on redirect hops.
+            no_proxy = None
+            if proxies is not None:
+                no_proxy = proxies.get("no_proxy") or proxies.get("no")
+            if no_proxy is None:
+                no_proxy = self.proxies.get("no_proxy") or self.proxies.get("no")
+
             # Set environment's proxies.
-            no_proxy = proxies.get("no_proxy") if proxies is not None else None
             env_proxies = get_environ_proxies(url, no_proxy=no_proxy)
             if proxies is not None:
                 for k, v in env_proxies.items():
